@@ -190,6 +190,26 @@ Open [http://localhost:5173](http://localhost:5173) in your browser.
 
 ---
 
+## 🔐 Security Configuration
+
+Copy `.env.example` to `.env` and set these before exposing the backend beyond your own machine.
+
+| Variable | Purpose |
+|---|---|
+| `API_AUTH_TOKEN` | Required for any non-local deployment. Generate with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. |
+| `ENVIRONMENT=production` | Enables HSTS, hides `/docs`, drops localhost CORS origins, and refuses `DISABLE_API_AUTH`. |
+| `FRONTEND_ORIGINS` | Comma-separated browser origins allowed by CORS and the WebSocket Origin check. |
+| `MAX_UPLOAD_MB` | Upload size cap for captures (default 50). |
+| `TESTBED_PSK` | IKE pre-shared key for the lab peers. A random key is generated per run when unset. |
+
+How auth behaves:
+
+- Uploads, capture ingest, live control, remediation and packet-explain endpoints require `Authorization: Bearer <token>`. Tokens in query strings are rejected.
+- When `API_AUTH_TOKEN` is unset, those endpoints accept only direct loopback clients. Proxied or remote callers get `503` until a token is configured.
+- The dashboard asks for the token once per browser session on the first `401` and keeps it in `sessionStorage`. It is never compiled into the bundle.
+- The live WebSocket carries the token in the `Sec-WebSocket-Protocol` header and checks the `Origin` header.
+- `DISABLE_API_AUTH=true` is a lab-only switch and is ignored in production.
+
 ## 🧪 Running Verification & Tests End-to-End
 
 ### 1. Comprehensive Defense Audit & Demo Verification

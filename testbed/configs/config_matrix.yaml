@@ -14,7 +14,7 @@ network:
     wan_ip: "10.10.0.2"
     inner_ip: "192.168.2.1"
     inner_subnet: "192.168.2.0/24"
-  psk: "CryptoLens_SIH2026_GroundTruthKey!"
+  # psk: supplied via the TESTBED_PSK environment variable (random per run when unset)
 
 configurations:
   - id: "config_01_tunnel_aes256gcm_dh19_pfson"

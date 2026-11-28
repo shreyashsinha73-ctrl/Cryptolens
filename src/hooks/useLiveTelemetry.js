@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
+import { wsProtocols } from '../lib/apiAuth.js';
 
 function getWsUrl() {
   if (import.meta.env.VITE_WS_URL) return import.meta.env.VITE_WS_URL;
-  if (typeof window === 'undefined') return 'ws://127.0.0.1:8000/ws/live-telemetry';
+  if (typeof window === 'undefined') return '';
   const isLocal =
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1';
@@ -171,7 +172,7 @@ function initWebSocket() {
   }
 
   try {
-    sharedWs = new WebSocket(getWsUrl());
+    sharedWs = new WebSocket(getWsUrl(), wsProtocols());
 
     sharedWs.onopen = () => {
       state.isConnected = true;
@@ -320,7 +321,7 @@ export function useLiveTelemetry() {
       clearWire();
       state.streamSource = 'live_sniff';
       notifySubscribers();
-      const res = await fetch(`/api/v1/live/start?interface=${iface}`, { method: 'POST' });
+      const res = await fetch(`/api/v1/live/start?interface=${encodeURIComponent(iface)}`, { method: 'POST' });
       const data = await res.json();
       if (data.status === 'started') {
         state.isStreaming = true;
@@ -362,7 +363,7 @@ export function useLiveTelemetry() {
       state.streamCompleted = false;
       state.completionMessage = null;
       notifySubscribers();
-      const res = await fetch(`/api/v1/live/inject/${profile}`, { method: 'POST' });
+      const res = await fetch(`/api/v1/live/inject/${encodeURIComponent(profile)}`, { method: 'POST' });
       const data = await res.json();
       if (data.status === 'injection_started') {
         state.isStreaming = true;

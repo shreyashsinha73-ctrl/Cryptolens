@@ -225,7 +225,7 @@ Classify this session and return STRICT JSON ONLY (no markdown formatting, no ex
 
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{DEFAULT_MODEL}:generateContent?key={api_key}"
+        f"{DEFAULT_MODEL}:generateContent"
     )
 
     request_payload = {
@@ -239,7 +239,7 @@ Classify this session and return STRICT JSON ONLY (no markdown formatting, no ex
     req = urllib.request.Request(
         url,
         data=json.dumps(request_payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
 

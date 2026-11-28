@@ -434,7 +434,7 @@ STRICT JSON SCHEMA:
         if not gemini_key:
             return None, "gemini_missing_api_key"
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={gemini_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
@@ -442,7 +442,7 @@ STRICT JSON SCHEMA:
                 "responseMimeType": "application/json",
             }
         }
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "x-goog-api-key": gemini_key}
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=gemini_timeout)
             if resp.status_code == 429:

@@ -58,18 +58,8 @@ class AnomalyDetector:
         meta_path = WEIGHTS_DIR / "anomaly_metadata.json"
 
         if not model_path.exists() or not scaler_path.exists():
-            # Check legacy pkl fallback if available
-            legacy_model = WEIGHTS_DIR / "anomaly_iforest.pkl"
-            legacy_scaler = WEIGHTS_DIR / "anomaly_scaler.pkl"
-            if legacy_model.exists() and legacy_scaler.exists():
-                import pickle
-                with open(legacy_model, "rb") as f:
-                    self._model = pickle.load(f)
-                with open(legacy_scaler, "rb") as f:
-                    self._scaler = pickle.load(f)
-                logger.info("Loaded legacy anomaly detection model.")
-                return
-
+            # Legacy .pkl fallback removed: unpickling executes arbitrary code, so
+            # only the pinned joblib artifacts shipped with the repo are loaded.
             raise FileNotFoundError(
                 f"Pre-trained anomaly detector weights not found in {WEIGHTS_DIR}. "
                 f"Run 'python scripts/train_anomaly.py' to generate offline weights."

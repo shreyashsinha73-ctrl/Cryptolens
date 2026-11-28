@@ -52,3 +52,12 @@ PART4_*.md
 
 CryptoLens_SIH_2026_Pitch_v3.md
 captures_root_backup/
+# Generated testbed configs embed the IKE PSK; regenerate with generate_configs.py
+testbed/configs/generated/peer_a/
+testbed/configs/generated/peer_b/
+
+# Secrets / env files of any flavour (keep only the documented example)
+.env.*
+!.env.example
+*.pem
+*.key

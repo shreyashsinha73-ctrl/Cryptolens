@@ -22,7 +22,13 @@ from typing import Optional, List, Dict, Any
 
 from pydantic import BaseModel, Field, ConfigDict
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, Request, HTTPException, BackgroundTasks
-from backend.core.security import verify_api_auth, validate_job_id, validate_interface
+from backend.core.security import (
+    verify_api_auth,
+    validate_job_id,
+    validate_interface,
+    authenticate_websocket,
+    is_origin_allowed,
+)
 
 from backend.streaming.live_sniffer import LiveSniffer, ESPPacketRecord, IKEPacketRecord
 from backend.streaming.ws_broadcaster import ws_manager
@@ -37,8 +43,9 @@ from backend.engine.data_plane.classifier import classify_traffic
 from backend.engine.anomaly.detector import AnomalyDetector
 from backend.scoring.scoring_engine import ScoringEngine
 from backend.scoring.compliance_engine import ComplianceEngine
+from backend.services.result_store import ResultStore
 from backend.engine.control_plane.ike_parser import parse_ike_bytes
-from backend.routes.analyze import process_pcap_pipeline, UPLOAD_DIR
+from backend.routes.analyze import process_pcap_pipeline, UPLOAD_DIR, _new_job_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -317,7 +324,22 @@ async def live_telemetry(websocket: WebSocket):
     WebSocket endpoint for real-time live IPsec wire telemetry.
     Streams connection status, unified wire frames, rolling AI scores, and anomaly alerts.
     """
-    await ws_manager.connect(websocket)
+    try:
+        from backend.main import ALLOWED_ORIGINS
+    except Exception:
+        ALLOWED_ORIGINS = []
+    if not is_origin_allowed(websocket.headers.get("origin"), ALLOWED_ORIGINS):
+        await websocket.close(code=1008)
+        return
+    allowed, subprotocol = authenticate_websocket(websocket)
+    if not allowed:
+        await websocket.close(code=1008)
+        return
+
+    try:
+        await ws_manager.connect(websocket, subprotocol=subprotocol)
+    except RuntimeError:
+        return
     try:
         await ws_manager.send_personal(websocket, {
             "type": "connection_ack",
@@ -327,6 +349,8 @@ async def live_telemetry(websocket: WebSocket):
 
         while True:
             data = await websocket.receive_text()
+            if len(data) > 4096:
+                continue  # clients only ever send small ping frames
             try:
                 msg = json.loads(data)
                 if msg.get("type") == "ping":
@@ -441,7 +465,7 @@ async def _stop_all_active_internal() -> bool:
 
 
 @router.post("/api/v1/live/start")
-async def start_live_capture(request: Request = None, interface: str = "any"):
+async def start_live_capture(request: Request, interface: str = "any"):
     """
     Start the real-time packet sniffer on a network interface.
     Uses bounded thread-safe queue and batched flusher for non-blocking cross-thread telemetry.
@@ -510,7 +534,7 @@ async def start_live_capture(request: Request = None, interface: str = "any"):
 
 
 @router.post("/api/v1/live/stop")
-async def stop_live_capture(request: Request = None):
+async def stop_live_capture(request: Request):
     """Stop the real-time packet sniffer, simulation, or active injection."""
     verify_api_auth(request)
     global _current_stream_id
@@ -526,7 +550,7 @@ async def stop_live_capture(request: Request = None):
 @router.post("/api/v1/live/analyze")
 async def analyze_live_capture(
     background_tasks: BackgroundTasks,
-    request: Request = None,
+    request: Request,
     stream_id: Optional[str] = None,
 ):
     """
@@ -548,30 +572,22 @@ async def analyze_live_capture(
                 "stream_id": _current_stream_id,
             })
 
+    # Only the capture recorded by this server's own sniffer may be analyzed here.
+    # Falling back to arbitrary files in uploads/ would hand one user's capture
+    # to whoever calls this endpoint next.
     target_pcap = _current_pcap_path
     if not (target_pcap and target_pcap.exists() and target_pcap.stat().st_size > 0):
-        # Look for recent live captures
-        recent_live = sorted(list(UPLOAD_DIR.glob("live_*.pcapng")), key=lambda p: p.stat().st_mtime, reverse=True)
-        if recent_live and recent_live[0].stat().st_size > 0:
-            target_pcap = recent_live[0]
-        else:
-            # Fallback to testbed capture
-            testbed_pcaps = sorted(
-                list(UPLOAD_DIR.glob("*.pcapng")) + list(UPLOAD_DIR.glob("*.pcap")),
-                key=lambda p: p.stat().st_size,
-                reverse=True,
-            )
-            if testbed_pcaps:
-                target_pcap = testbed_pcaps[0]
+        raise HTTPException(
+            status_code=409,
+            detail="No live capture has been recorded yet. Start a live capture first.",
+        )
 
-    job_id = f"job_live_{uuid.uuid4().hex[:8]}"
+    job_id = _new_job_id("job_live")
     final_pcap = (UPLOAD_DIR / f"{job_id}.pcapng").resolve()
 
-    if target_pcap and target_pcap.exists() and target_pcap.stat().st_size > 0:
-        import shutil
-        shutil.copyfile(str(target_pcap), str(final_pcap))
-    else:
-        final_pcap.touch()
+    import shutil
+    shutil.copyfile(str(target_pcap), str(final_pcap))
+    ResultStore().save(job_id, {"job_id": job_id, "status": "processing"})
 
     # Trigger background pipeline
     background_tasks.add_task(process_pcap_pipeline, job_id, final_pcap, None)
@@ -597,7 +613,7 @@ async def get_live_status():
 
 
 @router.post("/api/v1/live/inject/{profile}")
-async def inject_traffic(profile: str, request: Request = None):
+async def inject_traffic(profile: str, request: Request):
     """
     Inject authentic IPsec traffic profiles into the live pipeline:
       - 'hardened': AES-256-GCM, DH 19, PFS ON, monotonic sequence numbers.
@@ -704,6 +720,7 @@ async def _run_injection_task(profile: str, stream_id: Optional[str] = None):
 
 @router.post("/api/v1/live/simulate")
 async def simulate_live_capture(
+    request: Request,
     job_id: Optional[str] = None,
     config_id: Optional[str] = None,
 ):
@@ -712,6 +729,7 @@ async def simulate_live_capture(
     Streams each genuine packet sequentially and stops automatically when the PCAP finishes.
     Thread-safe and idempotent under concurrent calls via _lifecycle_lock.
     """
+    verify_api_auth(request)
     global _simulation_task, _current_stream_id
 
     job_id = job_id if isinstance(job_id, str) and job_id else None
@@ -1150,8 +1168,13 @@ Return only valid JSON.
     data = json.dumps(payload).encode("utf-8")
 
     for model in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={config.api_key}"
-        http_req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        http_req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json", "x-goog-api-key": config.api_key},
+            method="POST",
+        )
         try:
             with urllib.request.urlopen(http_req, timeout=8.0) as resp:
                 if resp.status == 200:
@@ -1178,20 +1201,19 @@ Return only valid JSON.
                             cached=False,
                         )
         except Exception as e:
-            logger.warning(f"Cloud LLM explain attempt with {model} failed: {e}")
+            logger.warning("Cloud LLM explain attempt with %s failed: %s", model, type(e).__name__)
             continue
 
     return None
 
 
 @router.post("/api/v1/live/explain-packet", response_model=PacketExplainResponse)
-async def explain_packet(body: PacketExplainRequest, request: Request = None):
+async def explain_packet(body: PacketExplainRequest, request: Request):
     """
     Explain individual wire frame classification and operator guidance using Gemini AI
     (with IP redaction and zero-decryption boundaries) or deterministic rule-based engine.
     """
-    if request:
-        verify_api_auth(request)
+    verify_api_auth(request)
 
     cache_key = _get_packet_cache_key(body)
     if cache_key in _packet_explain_cache:

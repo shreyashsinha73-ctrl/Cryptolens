@@ -17,8 +17,11 @@ class ConnectionManager:
         self.heartbeat_interval = heartbeat_interval
         self._heartbeat_task: Optional[asyncio.Task] = None
 
-    async def connect(self, websocket: WebSocket):
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket, subprotocol: Optional[str] = None, max_clients: int = 50):
+        if len(self.active_connections) >= max_clients:
+            await websocket.close(code=1013)  # try again later
+            raise RuntimeError("WebSocket client limit reached")
+        await websocket.accept(subprotocol=subprotocol)
         self.active_connections.append(websocket)
         logger.info(
             f"WebSocket connected. Active clients: {len(self.active_connections)}"

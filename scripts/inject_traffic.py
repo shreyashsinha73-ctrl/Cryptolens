@@ -13,6 +13,7 @@ import argparse
 import json
 import sys
 import time
+import os
 import urllib.request
 from pathlib import Path
 
@@ -54,7 +55,10 @@ def main():
     if args.api:
         url = f"{args.api.rstrip('/')}/api/v1/live/inject/{args.profile}"
         print(f"[+] Triggering injection via API: POST {url}")
-        req = urllib.request.Request(url, method="POST")
+        headers = {}
+        if os.getenv("API_AUTH_TOKEN"):
+            headers["Authorization"] = f"Bearer {os.environ['API_AUTH_TOKEN']}"
+        req = urllib.request.Request(url, method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req) as resp:
                 data = json.loads(resp.read().decode())

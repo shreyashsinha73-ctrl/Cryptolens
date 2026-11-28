@@ -53,4 +53,6 @@ async def get_results(job_id: str):
         except Exception:
             pass
 
+    # Never disclose server filesystem paths to clients.
+    data.pop("pcap_file", None)
     return AnalysisResultResponse(**data)

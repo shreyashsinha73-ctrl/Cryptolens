@@ -157,11 +157,11 @@ class GeminiClient:
                     return None
 
                 self.__class__._request_times.append(time.time())
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 req = urllib.request.Request(
                     url,
                     data=request_body,
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                     method="POST",
                 )
 

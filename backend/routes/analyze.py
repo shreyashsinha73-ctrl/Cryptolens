@@ -1,11 +1,14 @@
 import asyncio
 import logging
+import os
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 import uuid
 import aiofiles
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status, BackgroundTasks
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status, BackgroundTasks
+from backend.core.security import verify_api_auth
 from backend.schemas.analysis import ErrorResponse, UploadResponse
 from backend.schemas.sidecar import IPsecSidecarConfig
 from backend.scoring.scoring_engine import ScoringEngine
@@ -20,6 +23,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UPLOAD_DIR = PROJECT_ROOT / "backend" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {".pcap", ".pcapng", ".cap"}
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "50")) * 1024 * 1024
+MAX_SIDECAR_BYTES = 64 * 1024
+
+# Leading magic bytes of the capture formats we accept (pcap LE/BE, nanosecond pcap, pcapng).
+_PCAP_MAGICS = (
+    b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4",
+    b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d",
+    b"\x0a\x0d\x0d\x0a",
+)
+
+
+def _new_job_id(prefix: str = "job") -> str:
+    """Unguessable job identifier (96 bits). Job IDs double as read capabilities."""
+    return f"{prefix}_{secrets.token_hex(12)}"
 
 from backend.services.analyzer_provider import AnalyzerProvider
 
@@ -162,12 +179,13 @@ async def process_pcap_pipeline(job_id: str, file_path: Path, sidecar_config: Op
         # AI briefings are decoupled and only requested when operator visits AI Insights.
 
     except Exception as exc:
+        logger.exception("Analysis pipeline failed for %s", job_id)
         error_payload = {
             "job_id": job_id,
             "status": "failed",
             "error": {
                 "error_code": "ANALYSIS_FAILED",
-                "message": str(exc),
+                "message": "Analysis failed. Check that the file is a valid IPsec capture.",
             },
         }
 
@@ -183,12 +201,14 @@ async def process_pcap_pipeline(job_id: str, file_path: Path, sidecar_config: Op
 )
 async def analyze_pcap(
     background_tasks: BackgroundTasks,
+    request: Request,
     file: UploadFile = File(...),
     sidecar: Optional[UploadFile] = File(default=None),
     sidecar_json: Optional[str] = Form(default=None),
 ):
     import json
-    file_ext = Path(file.filename).suffix.lower()
+    verify_api_auth(request)
+    file_ext = Path(file.filename or "").suffix.lower()
     if file_ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -202,10 +222,17 @@ async def analyze_pcap(
     sidecar_data = None
     if sidecar and sidecar.filename:
         try:
-            content = await sidecar.read()
+            content = await sidecar.read(MAX_SIDECAR_BYTES + 1)
+            if len(content) > MAX_SIDECAR_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail={"error_code": "SIDECAR_TOO_LARGE", "message": "Sidecar JSON exceeds 64 KB."},
+                )
             if content:
                 raw_sidecar = json.loads(content.decode("utf-8"))
                 sidecar_data = IPsecSidecarConfig(**raw_sidecar).model_dump(exclude_unset=True)
+        except HTTPException:
+            raise
         except json.JSONDecodeError as jde:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -223,6 +250,11 @@ async def analyze_pcap(
                 },
             )
     elif sidecar_json:
+        if len(sidecar_json) > MAX_SIDECAR_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={"error_code": "SIDECAR_TOO_LARGE", "message": "Sidecar JSON exceeds 64 KB."},
+            )
         try:
             raw_sidecar = json.loads(sidecar_json)
             sidecar_data = IPsecSidecarConfig(**raw_sidecar).model_dump(exclude_unset=True)
@@ -243,33 +275,52 @@ async def analyze_pcap(
                 },
             )
 
-    job_id = f"job_{uuid.uuid4().hex[:8]}"
+    job_id = _new_job_id()
     safe_filename = f"{job_id}{file_ext}"
     file_path = (UPLOAD_DIR / safe_filename).resolve()
 
+    written = 0
+    rejection: Optional[HTTPException] = None
     try:
-        async with aiofiles.open(file_path, "wb") as buffer:
-            while chunk := await file.read(1024 * 1024):
-                await buffer.write(chunk)
-    except Exception as e:
-        raise HTTPException(
+        head = await file.read(4)
+        if head not in _PCAP_MAGICS:
+            rejection = HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"error_code": "INVALID_FILE_FORMAT", "message": "File is not a pcap or pcapng capture."},
+            )
+        else:
+            async with aiofiles.open(file_path, "wb") as buffer:
+                await buffer.write(head)
+                written = len(head)
+                while chunk := await file.read(1024 * 1024):
+                    written += len(chunk)
+                    if written > MAX_UPLOAD_BYTES:
+                        rejection = HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail={
+                                "error_code": "FILE_TOO_LARGE",
+                                "message": f"Capture exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.",
+                            },
+                        )
+                        break
+                    await buffer.write(chunk)
+    except Exception:
+        logger.exception("Could not save upload for %s", job_id)
+        rejection = HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "error_code": "FILE_SAVE_FAILED",
-                "message": f"Could not save uploaded file: {str(e)}",
-            },
+            detail={"error_code": "FILE_SAVE_FAILED", "message": "Could not save uploaded file."},
         )
     finally:
         await file.close()
 
-    if not file_path.is_file() or file_path.stat().st_size == 0:
-        raise HTTPException(
+    if rejection is None and (not file_path.is_file() or file_path.stat().st_size == 0):
+        rejection = HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "error_code": "FILE_SAVE_FAILED",
-                "message": f"Uploaded PCAP was not written to {file_path}",
-            },
+            detail={"error_code": "FILE_SAVE_FAILED", "message": "Uploaded capture was empty."},
         )
+    if rejection is not None:
+        file_path.unlink(missing_ok=True)
+        raise rejection
 
     # Register immediately so GET /results/{job_id} never 404s for a valid job
     result_store.save(job_id, {"job_id": job_id, "status": "processing"})
@@ -281,7 +332,7 @@ async def analyze_pcap(
     return UploadResponse(
         job_id=job_id,
         status="processing",
-        filename=file.filename,
+        filename=Path(file.filename or "").name[:255],
         uploaded_at=datetime.now(timezone.utc).isoformat(),
     )
 

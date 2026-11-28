@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import FileResponse
 
@@ -8,6 +9,7 @@ from backend.core.security import validate_job_id
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 result_store = ResultStore()
 
 
@@ -67,6 +69,7 @@ async def download_pdf(job_id: str, type: str = "executive"):
         )
 
     except Exception:
+        logger.exception("PDF generation failed for %s", job_id)
         try:
             from backend.services.neon_db import get_pdf_from_neon
             from fastapi.responses import Response

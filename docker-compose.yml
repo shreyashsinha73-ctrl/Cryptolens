@@ -14,6 +14,8 @@ services:
       dockerfile: testbed/docker/Dockerfile.strongswan
     image: cryptolens-testbed:latest
     container_name: cryptolens-testbed
+    # privileged is required to create network namespaces and XFRM state for the
+    # isolated IPsec lab. Never run this service on a shared or production host.
     privileged: true
     network_mode: bridge
     volumes:
@@ -24,6 +26,7 @@ services:
       - CONFIG_ID=${CONFIG_ID:-config_01_tunnel_aes256gcm_dh19_pfson}
       - TRAFFIC=${TRAFFIC:-all}
       - REPLAY=${REPLAY:-true}
+      - TESTBED_PSK=${TESTBED_PSK:-}
     working_dir: /workspace
     command: >
       bash -c "
@@ -51,10 +54,14 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
+      - FRONTEND_ORIGINS=${FRONTEND_ORIGINS:-}
+      - ENVIRONMENT=${ENVIRONMENT:-development}
       - CLASSIFIER_BACKEND=${CLASSIFIER_BACKEND:-cnn}
       - ANALYZER_MODE=${ANALYZER_MODE:-real}
     working_dir: /workspace
-    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+    # host networking exposes every listening port on the host, so bind to loopback only.
+    command: uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
   # -------------------------------------------------------------
   # STAGE 4: Interactive React + Tailwind Dashboard
@@ -67,7 +74,7 @@ services:
       - ./:/app
       - /app/node_modules
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       - NODE_ENV=development
     command: sh -c "npm install --silent && npm run dev -- --host 0.0.0.0"

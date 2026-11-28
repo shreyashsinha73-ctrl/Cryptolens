@@ -12,8 +12,10 @@ These routes reuse the same analysis pipeline as manual uploads
 scoring, compliance, and reporting output.
 """
 
+import logging
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Request, status, BackgroundTasks
+from backend.core.security import verify_api_auth, validate_job_id
 
 from backend.services.capture_watcher import CaptureWatcher
 from backend.services.result_store import ResultStore
@@ -22,6 +24,7 @@ from backend.scoring.scoring_engine import ScoringEngine
 from backend.scoring.compliance_engine import ComplianceEngine
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # Reuse the same engine instances as the main analyze route
 scorer = ScoringEngine()
@@ -103,13 +106,14 @@ def _run_pipeline_sync(job_id: str, file_path: Path):
         result_store.save(job_id, result_payload)
 
     except Exception as exc:
+        logger.exception("Testbed ingest failed for %s", job_id)
         error_payload = {
             "job_id": job_id,
             "status": "failed",
             "source": "testbed_auto_ingest",
             "error": {
                 "error_code": "INGEST_FAILED",
-                "message": str(exc),
+                "message": "Ingest failed for this capture.",
             },
         }
         result_store.save(job_id, error_payload)
@@ -141,7 +145,7 @@ async def list_testbed_captures():
 # ──────────────────────────────────────────────────────────────────
 
 @router.post("/capture/ingest", status_code=status.HTTP_200_OK)
-async def ingest_all_captures(force: bool = False):
+async def ingest_all_captures(request: Request, force: bool = False):
     """
     Batch-ingest all PCAP files from the testbed captures/ directory.
     Reads manifest.json and processes each capture through the full
@@ -150,6 +154,7 @@ async def ingest_all_captures(force: bool = False):
     Query params:
       - force: if true, re-analyze captures even if already ingested
     """
+    verify_api_auth(request)
     result = _watcher.ingest_all(_run_pipeline_sync, force=force)
 
     if result["status"] == "no_captures":
@@ -172,13 +177,15 @@ async def ingest_all_captures(force: bool = False):
     "/capture/ingest/{config_id}",
     status_code=status.HTTP_200_OK,
 )
-async def ingest_single_capture(config_id: str, force: bool = False):
+async def ingest_single_capture(config_id: str, request: Request, force: bool = False):
     """
     Ingest a single testbed capture by config ID.
     The config_id corresponds to a specific row in config_matrix.yaml.
 
     Example: POST /api/v1/capture/ingest/config_01_tunnel_aes256gcm_dh19_pfson
     """
+    verify_api_auth(request)
+    config_id = validate_job_id(config_id)
     # Find the matching PCAP file from the manifest
     captures = _watcher.list_available_captures()
     matching = [

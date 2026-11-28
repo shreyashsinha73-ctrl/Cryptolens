@@ -136,7 +136,7 @@ class CaptureWatcher:
             return {
                 "pcap_file": pcap_file,
                 "status": "failed",
-                "error": str(exc),
+                "error": "Ingest failed; see server logs.",
             }
 
     # ──────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ Produces ready-to-load configurations for both Peer A and Peer B.
 """
 
 import os
+import secrets
 import sys
 import json
 import yaml
@@ -35,7 +36,11 @@ def generate_configs(matrix: dict, out_dir: Path) -> dict:
     net = matrix.get("network", {})
     peer_a_net = net.get("peer_a", {})
     peer_b_net = net.get("peer_b", {})
-    psk = net.get("psk", "CryptoLens_SIH2026_GroundTruthKey!")
+    # Never hardcode the IKE pre-shared key. Use TESTBED_PSK when provided so both
+    # peers can be reproduced, otherwise mint a fresh high-entropy key per run.
+    psk = os.getenv("TESTBED_PSK") or net.get("psk") or secrets.token_urlsafe(32)
+    if any(c in psk for c in ('"', "\\", "\n", "\r")):
+        raise ValueError("TESTBED_PSK must not contain quotes, backslashes or newlines")
 
     peer_a_dir = out_dir / "peer_a"
     peer_b_dir = out_dir / "peer_b"
@@ -108,6 +113,9 @@ def generate_configs(matrix: dict, out_dir: Path) -> dict:
             f.write(template.render(context_a))
         with open(file_b, "w", encoding="utf-8") as f:
             f.write(template.render(context_b))
+        # Configs embed the PSK: keep them owner-readable only.
+        os.chmod(file_a, 0o600)
+        os.chmod(file_b, 0o600)
 
         cfg_entry = {
             "id": cfg_id,

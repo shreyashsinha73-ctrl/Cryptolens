@@ -411,11 +411,11 @@ Respond with STRICT JSON ONLY matching this schema:
         if not self.gemini_key:
             return None, "auth_error (missing API key)"
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent?key={self.gemini_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}]
         }
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "x-goog-api-key": self.gemini_key}
         try:
             resp = requests.post(url, json=payload, headers=headers, timeout=self.gemini_timeout)
             if resp.status_code in (401, 403):
